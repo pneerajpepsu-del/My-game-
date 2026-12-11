@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>City Strike</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: #000; overflow: hidden; font-family: Arial, sans-serif; touch-action: none; user-select: none; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+  .screen { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; background: #111; color: #fff; text-align: center; padding: 20px; }
+  .hidden { display: none !important; }
+  h1 { font-size: 48px; color: #ff3b3b; margin-bottom: 10px; letter-spacing: 3px; }
+  p { font-size: 18px; margin: 6px; color: #ccc; }
+  button { margin-top: 20px; padding: 14px 40px; font-size: 20px; background: #ff3b3b; color: #fff; border: none; border-radius: 8px; cursor: pointer; }
+  #loadBar { width: 260px; height: 14px; background: #333; border-radius: 7px; overflow: hidden; margin-top: 20px; }
+  #loadFill { width: 0%; height: 100%; background: #ff3b3b; transition: width 0.1s; }
+  #hud { position: fixed; top: 10px; left: 10px; color: #fff; font-size: 18px; text-shadow: 1px 1px 2px #000; pointer-events: none; }
+  #controls { position: fixed; bottom: 20px; width: 100%; display: flex; justify-content: space-between; padding: 0 20px; }
+  .pad { width: 80px; height: 80px; border-radius: 50%; background: rgba(255,255,255,0.2); border: 2px solid rgba(255,255,255,0.4); color: #fff; font-size: 14px; margin: 0; padding: 0; }
+</style>
+</head>
+<body>
+
+<div id="loading" class="screen">
+  <h1>CITY STRIKE</h1>
+  <p>Loading...</p>
+  <div id="loadBar"><div id="loadFill"></div></div>
+</div>
+
+<div id="home" class="screen hidden">
+  <h1>CITY STRIKE</h1>
+  <p>Gaadi chalao, dushmano ko maaro, level badhao</p>
+  <button id="startBtn">PLAY</button>
+  <p style="margin-top:20px;font-size:14px">Keyboard: Arrow keys = chalao, SPACE = goli</p>
+  <p style="font-size:14px">Neela dabba = Health, Peela = Ammo (tez goli)</p>
+</div>
+
+<div id="gameOver" class="screen hidden">
+  <h1>GAME OVER</h1>
+  <p id="finalScore"></p>
+  <p id="finalLevel"></p>
+  <button id="restartBtn">FIR SE KHELO</button>
+</div>
+
+<canvas id="game"></canvas>
+<div id="hud" class="hidden"></div>
+<div id="controls" class="hidden">
+  <button class="pad" id="btnLeft">LEFT</button>
+  <button class="pad" id="btnFire">FIRE</button>
+  <button class="pad" id="btnRight">RIGHT</button>
+</div>
+
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+let W, H;
+function resize() { W = canvas.width = window.innerWidth; H = canvas.height = window.innerHeight; }
+window.addEventListener('resize', resize);
+resize();
+
+// Loading screen
+let progress = 0;
+const loadTimer = setInterval(() => {
+  progress += 4;
+  document.getElementById('loadFill').style.width = progress + '%';
+  if (progress >= 100) {
+    clearInterval(loadTimer);
+    document.getElementById('loading').classList.add('hidden');
+    document.getElementById('home').classList.remove('hidden');
+  }
+}, 100);
+
+// Input
+const keys = {};
+let touchLeft = false, touchRight = false, touchFire = false;
+window.addEventListener('keydown', e => { keys[e.code] = true; if (e.code === 'Space') e.preventDefault(); });
+window.addEventListener('keyup', e => keys[e.code] = false);
+function bindTouch(id, setter) {
+  const el = document.getElementById(id);
+  el.addEventListener('touchstart', e => { e.preventDefault(); setter(true); });
+  el.addEventListener('touchend', e => { e.preventDefault(); setter(false); });
+  el.addEventListener('mousedown', () => setter(true));
+  el.addEventListener('mouseup', () => setter(false));
+}
+bindTouch('btnLeft', v => touchLeft = v);
+bindTouch('btnRight', v => touchRight = v);
+bindTouch('btnFire', v => touchFire = v);
+
+// Game state
+let player, bullets, enemies, particles, pickups, score, health, level, running, lastShot, spawnTimer, roadOffset, ammoTimer;
+
+function startGame() {
+  player = { x: W / 2, y: H - 120, w: 40, h: 60, speed: 9 };
+  bullets = []; enemies = []; particles = []; pickups = [];
+  score = 0; health = 100; level = 1; lastShot = 0; spawnTimer = 0; roadOffset = 0; ammoTimer = 0;
+  running = true;
+  document.getElementById('home').classList.add('hidden');
+  document.getElementById('gameOver').classList.add('hidden');
+  document.getElementById('hud').classList.remove('hidden');
+  document.getElementById('controls').classList.remove('hidden');
+  requestAnimationFrame(loop);
+}
+
+document.getElementById('startBtn').onclick = startGame;
+document.getElementById('restartBtn').onclick = startGame;
+
+function currentSpeed() { return 3 + level * 0.8; }
+function spawnRate() { return Math.max(18, 45 - level * 4); }
+
+function shoot(now) {
+  const gap = ammoTimer > 0 ? 100 : 220;
+  if (now - lastShot > gap) {
+    if (ammoTimer > 0) {
+      bullets.push({ x: player.x - 10, y: player.y - 30, speed: 16 });
+      bullets.push({ x: player.x + 10, y: player.y - 30, speed: 16 });
+    } else {
+      bullets.push({ x: player.x, y: player.y - 30, speed: 13 });
+    }
+    lastShot = now;
+  }
+}
+
+function explode(x, y, color) {
+  for (let i = 0; i < 15; i++) {
+    particles.push({ x, y, vx: (Math.random() - 0.5) * 7, vy: (Math.random() - 0.5) * 7, life: 30, color });
+  }
+}
+
+function spawnEnemy() {
+  const type = Math.random();
+  let e;
+  if (type < 0.6) {
+    e = { kind: 'car', w: 40, h: 50, hp: 1, color: '#ff3b3b', speedMul: 1, points: 10 };
+  } else if (type < 0.85) {
+    e = { kind: 'truck', w: 56, h: 80, hp: 3, color: '#8b0000', speedMul: 0.6, points: 30 };
+  } else {
+    e = { kind: 'fast', w: 36, h: 46, hp: 1, color: '#ff8c00', speedMul: 1.8, points: 20 };
+  }
+  e.x = 60 + Math.random() * (W - 120);
+  e.y = -60;
+  e.speed = currentSpeed() * e.speedMul + Math.random() * 1.5;
+  enemies.push(e);
+}
+
+function update(now) {
+  // Movement
+  if (keys['ArrowLeft'] || touchLeft) player.x -= player.speed;
+  if (keys['ArrowRight'] || touchRight) player.x += player.speed;
+  player.x = Math.max(player.w / 2, Math.min(W - player.w / 2, player.x));
+
+  // Shooting
+  if (keys['Space'] || touchFire) shoot(now);
+  if (ammoTimer > 0) ammoTimer--;
+
+  // Road scroll (faster as level grows)
+  roadOffset = (roadOffset + 6 + level) % 60;
+
+  // Bullets
+  bullets.forEach(b => b.y -= b.speed);
+  bullets = bullets.filter(b => b.y > -20);
+
+  // Spawn enemies
+  spawnTimer++;
+  if (spawnTimer > spawnRate()) {
+    spawnTimer = 0;
+    spawnEnemy();
+    if (level >= 3 && Math.random() < 0.3) spawnEnemy();
+  }
+  enemies.forEach(en => en.y += en.speed);
+
+  // Spawn power-ups occasionally
+  if (Math.random() < 0.002) {
+    const kind = Math.random() < 0.5 ? 'health' : 'ammo';
+    pickups.push({ x: 60 + Math.random() * (W - 120), y: -20, kind, speed: 3 });
+  }
+  pickups.forEach(p => p.y += p.speed);
+
+  // Bullets vs enemies
+  enemies.forEach(en => {
+    bullets.forEach(b => {
+      if (en.hp <= 0) return;
+      if (Math.abs(b.x - en.x) < en.w / 2 && Math.abs(b.y - en.y) < en.h / 2) {
+        en.hp--;
+        b.y = -999;
+        if (en.hp <= 0) {
+          explode(en.x, en.y, '#ff9900');
+          score += en.points;
+          if (score >= level * 150) { level++; }
+        }
+      }
+    });
+  });
+
+  // Enemies vs player
+  enemies.forEach(en => {
+    if (en.hp > 0 && Math.abs(en.x - player.x) < (en.w + player.w) / 2 && Math.abs(en.y - player.y) < (en.h + player.h) / 2) {
+      en.hp = 0;
+      explode(en.x, en.y, '#ff3b3b');
+      health -= 20;
+    }
+  });
+
+  // Pickups vs player
+  pickups = pickups.filter(p => {
+    if (Math.abs(p.x - player.x) < 30 && Math.abs(p.y - player.y) < 40) {
+      if (p.kind === 'health') health = Math.min(100, health + 25);
+      else ammoTimer = 400;
+      return false;
+    }
+    return p.y < H + 30;
+  });
+
+  // Remove dead or off-screen enemies
+  enemies = enemies.filter(en => en.hp > 0 && en.y < H + 80);
+  bullets = bullets.filter(b => b.y > -20);
+
+  // Particles
+  particles.forEach(p => { p.x += p.vx; p.y += p.vy; p.life--; });
+  particles = particles.filter(p => p.life > 0);
+
+  if (health <= 0) endGame();
+}
+
+function draw() {
+  // Road
+  ctx.fillStyle = '#333';
+  ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = '#fff';
+  for (let y = -60 + roadOffset; y < H; y += 60) {
+    ctx.fillRect(W / 2 - 4, y, 8, 30);
+  }
+
+  // Pickups
+  pickups.forEach(p => {
+    ctx.fillStyle = p.kind === 'health' ? '#33ff77' : '#ffe600';
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, 14, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#000';
+    ctx.font = 'bold 16px Arial';
+    ctx.textAlign = 'center';
+    ctx.fillText(p.kind === 'health' ? '+' : 'A', p.x, p.y + 6);
+  });
+
+  // Player car
+  ctx.fillStyle = ammoTimer > 0 ? '#ffe600' : '#2e8bff';
+  ctx.fillRect(player.x - player.w / 2, player.y - player.h / 2, player.w, player.h);
+  ctx.fillStyle = '#9fd3ff';
+  ctx.fillRect(player.x - 12, player.y - 22, 24, 12);
+
+  // Enemies
+  enemies.forEach(en => {
+    ctx.fillStyle = en.color;
+    ctx.fillRect(en.x - en.w / 2, en.y - en.h / 2, en.w, en.h);
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(en.x - en.w / 2 + 4, en.y - en.h / 2 + 6, en.w - 8, 8);
+  });
+
+  // Bullets
+  ctx.fillStyle = '#ffe600';
+  bullets.forEach(b => ctx.fillRect(b.x - 3, b.y - 8, 6, 16));
+
+  // Particles
+  particles.forEach(p => {
+    ctx.globalAlpha = p.life / 30;
+    ctx.fillStyle = p.color;
+    ctx.fillRect(p.x, p.y, 5, 5);
+  });
+  ctx.globalAlpha = 1;
+
+  // HUD
+  const ammoText = ammoTimer > 0 ? '   AMMO: ' + Math.ceil(ammoTimer / 60) + 's' : '';
+  document.getElementById('hud').innerText =
+    'Score: ' + score + '   Level: ' + level + '   Health: ' + Math.max(0, health) + ammoText;
+}
+
+function loop(now) {
+  if (!running) return;
+  update(now);
+  draw();
+  requestAnimationFrame(loop);
+}
+
+function endGame() {
+  running = false;
+  document.getElementById('finalScore').innerText = 'Aapka score: ' + score;
+  document.getElementById('finalLevel').innerText = 'Level: ' + level;
+  document.getElementById('hud').classList.add('hidden');
+  document.getElementById('controls').classList.add('hidden');
+  document.getElementById('gameOver').classList.remove('hidden');
+}
+</script>
+</body>
+  </html>
